@@ -160,6 +160,7 @@ Merged output duration: 00:04
 4. Pilih preset:
    * **Best for 2K Recap (Default):** 2560x1440 @ 30 FPS CFR dengan visual lossless quality.
    * **Max Compression:** Menghasilkan ukuran file lebih kecil untuk arsip hemat ruang.
+   * **Telegram (Maks 2 GB):** Bitrate dihitung dari durasi agar hasil di bawah 2 GB. Kalau masih lewat, otomatis di-encode ulang dengan bitrate lebih rendah.
    * **Custom Mode:** Memungkinkan penyesuaian manual resolusi, FPS, dan slider quality.
 5. Periksa nama output yang disarankan oleh Auto-Naming (dapat diedit manual).
 6. Klik **"START COMPRESS 2K"**. Monitor progress live FPS, sisa waktu (ETA), dan dengarkan suara notifikasi saat selesai!

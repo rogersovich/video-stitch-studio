@@ -19,6 +19,51 @@ PRESET_RESOLUTIONS = {
 }
 DEFAULT_RESOLUTION = "2560x1440"
 
+# Telegram's free upload limit is 2000 MiB (2,097,152,000 bytes). Results are held to
+# 2.0 GB decimal, and the bitrate aims for 1.9 GB to absorb encoder overshoot and MP4 overhead.
+TELEGRAM_MAX_BYTES = 2_000_000_000
+TELEGRAM_TARGET_BYTES = 1_900_000_000
+TELEGRAM_AUDIO_BPS = 128_000
+TELEGRAM_MIN_VIDEO_BPS = 200_000
+TELEGRAM_720P_BELOW_BPS = 900_000
+TELEGRAM_MAX_ATTEMPTS = 3
+
+
+def plan_telegram_encode(
+    duration_sec: float,
+    width: int,
+    height: int,
+    fps: float,
+    source_bitrate_bps: int = 0,
+    scale: float = 1.0
+) -> Dict[str, Any]:
+    """
+    Works out video bitrate, resolution and fps so the output fits Telegram's limit.
+    `scale` shrinks the bitrate when a previous attempt came out too large.
+    Raises ValueError when the video cannot fit at a watchable bitrate.
+    """
+    if duration_sec <= 0:
+        raise ValueError("Durasi video tidak terbaca, ukuran untuk Telegram tidak bisa dihitung.")
+
+    video_bps = int(TELEGRAM_TARGET_BYTES * 8 / duration_sec) - TELEGRAM_AUDIO_BPS
+    if video_bps < TELEGRAM_MIN_VIDEO_BPS:
+        raise ValueError("Video terlalu panjang untuk muat di 2 GB. Potong jadi beberapa part dulu.")
+
+    # Short videos have budget to spare; never spend more bits than the source has.
+    if source_bitrate_bps > 0:
+        video_bps = min(video_bps, source_bitrate_bps)
+    video_bps = int(video_bps * scale)
+
+    long_side, short_side = (1280, 720) if video_bps < TELEGRAM_720P_BELOW_BPS else (1920, 1080)
+    if height > width:
+        long_side, short_side = short_side, long_side
+
+    return {
+        "video_bps": video_bps,
+        "resolution": f"{long_side}x{short_side}",
+        "fps": 30 if fps > 30 else 0,  # 0 keeps the source framerate
+    }
+
 
 def should_skip_scale(target_res: str, source_width: int, source_height: int) -> bool:
     """
@@ -40,11 +85,13 @@ def build_ffmpeg_compression_cmd(
     preset: str = "best_2k",
     custom_opts: Optional[Dict[str, Any]] = None,
     source_width: int = 0,
-    source_height: int = 0
+    source_height: int = 0,
+    target_video_bps: int = 0
 ) -> list[str]:
     """
     Constructs the ffmpeg command arguments for compression based on detected hardware.
     Never upscales: if the source is smaller than the target resolution, it is kept as-is.
+    When target_video_bps is set, encodes to that average bitrate instead of constant quality.
     """
     custom_opts = custom_opts or {}
     hw_info = detect_hardware()
@@ -95,7 +142,23 @@ def build_ffmpeg_compression_cmd(
     cmd.extend(["-c:v", encoder])
 
     # Hardware specific quality configuration
-    if "videotoolbox" in encoder:
+    if target_video_bps > 0:
+        # NVENC drifts up towards maxrate over long stretches, so maxrate is what really
+        # bounds the file size: 1.04x the 1.9 GB target still lands under 2.0 GB.
+        cmd.extend([
+            "-b:v", str(target_video_bps),
+            "-maxrate", str(int(target_video_bps * 1.04)),
+            "-bufsize", str(target_video_bps * 2)
+        ])
+        if "nvenc" in encoder:
+            cmd.extend(["-preset", "p6", "-rc", "vbr", "-multipass", "fullres", "-rc-lookahead", "32"])
+        elif "videotoolbox" not in encoder:
+            cmd.extend(["-preset", "medium"])
+        if "hevc" in encoder or "libx265" in encoder:
+            cmd.extend(["-tag:v", "hvc1"])
+        cmd.extend(["-pix_fmt", "yuv420p"])
+
+    elif "videotoolbox" in encoder:
         # Apple Silicon VideoToolbox
         # Quality scale is 1-100 (where ~65 is visually lossless high quality)
         if preset == "max_compression":
@@ -144,8 +207,11 @@ def build_ffmpeg_compression_cmd(
             cmd.extend(["-tag:v", "hvc1"])
         cmd.extend(["-pix_fmt", "yuv420p"])
 
-    # Standardized Audio settings: AAC 192k
-    cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
+    # Standardized Audio settings: AAC 192k (stereo 128k when a target bitrate is set)
+    if target_video_bps > 0:
+        cmd.extend(["-c:a", "aac", "-b:a", str(TELEGRAM_AUDIO_BPS), "-ac", "2", "-ar", "48000"])
+    else:
+        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
 
     # Fast start for streaming/quick playback and progress reporting
     cmd.extend(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"])
@@ -175,6 +241,8 @@ class CompressionJob:
         self.status = "queued"
         self.total_duration_sec = 0.0
         self.start_time = 0.0
+        self.attempt = 1
+        self.bitrate_scale = 1.0
 
     async def run(self) -> Dict[str, Any]:
         self.status = "inspecting"
@@ -194,13 +262,38 @@ class CompressionJob:
         self.total_duration_sec = probe_res.get("duration_sec", 0.0)
 
         # 2. Build ffmpeg command
+        encode_opts = self.custom_opts
+        target_video_bps = 0
+        if self.preset == "telegram":
+            try:
+                plan = plan_telegram_encode(
+                    self.total_duration_sec,
+                    probe_res.get("width", 0),
+                    probe_res.get("height", 0),
+                    probe_res.get("fps", 0.0),
+                    probe_res.get("bitrate_bps", 0),
+                    self.bitrate_scale
+                )
+            except ValueError as e:
+                self.status = "failed"
+                if self.progress_callback:
+                    await self.progress_callback({
+                        "job_id": self.job_id,
+                        "status": "failed",
+                        "error": str(e)
+                    })
+                return {"success": False, "error": str(e)}
+            target_video_bps = plan["video_bps"]
+            encode_opts = {"resolution": plan["resolution"], "fps": plan["fps"]}
+
         cmd = build_ffmpeg_compression_cmd(
             self.input_path,
             self.output_path,
             self.preset,
-            self.custom_opts,
+            encode_opts,
             source_width=probe_res.get("width", 0),
-            source_height=probe_res.get("height", 0)
+            source_height=probe_res.get("height", 0),
+            target_video_bps=target_video_bps
         )
 
         os.makedirs(os.path.dirname(os.path.abspath(self.output_path)), exist_ok=True)
@@ -311,6 +404,24 @@ class CompressionJob:
                         "error": err_msg or "FFmpeg exited with error."
                     })
                 return {"success": False, "error": err_msg}
+
+            if self.preset == "telegram":
+                out_size = os.path.getsize(self.output_path)
+                if out_size > TELEGRAM_MAX_BYTES:
+                    if self.attempt < TELEGRAM_MAX_ATTEMPTS:
+                        # Re-encode with the bitrate reduced by the measured overshoot
+                        self.attempt += 1
+                        self.bitrate_scale *= TELEGRAM_TARGET_BYTES / out_size * 0.97
+                        return await self.run()
+                    self.status = "failed"
+                    err = f"Hasil masih {out_size / 1e9:.2f} GB setelah {self.attempt}x percobaan, di atas batas Telegram."
+                    if self.progress_callback:
+                        await self.progress_callback({
+                            "job_id": self.job_id,
+                            "status": "failed",
+                            "error": err
+                        })
+                    return {"success": False, "error": err}
 
             # Success
             self.status = "completed"

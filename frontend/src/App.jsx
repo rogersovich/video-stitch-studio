@@ -35,7 +35,7 @@ export default function App() {
   const [activeItemIndex, setActiveItemIndex] = useState(-1);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchOutputDir, setBatchOutputDir] = useState('');
-  const [compressPreset, setCompressPreset] = useState('best_2k'); // 'best_2k' | 'best_1080p' | 'max_compression' | 'custom'
+  const [compressPreset, setCompressPreset] = useState('best_2k'); // 'best_2k' | 'best_1080p' | 'max_compression' | 'telegram' | 'custom'
   const [customFps, setCustomFps] = useState(30);
   const [customRes, setCustomRes] = useState('2560x1440');
   const [customQuality, setCustomQuality] = useState(65);
@@ -617,7 +617,7 @@ export default function App() {
               </h3>
 
               {/* Preset Selector */}
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
                 <button
                   type="button"
                   disabled={isBatchRunning}
@@ -672,6 +672,24 @@ export default function App() {
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     Kompresi ekstra hemat storage (~1.2 GB/jam) untuk arsip jangka panjang.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBatchRunning}
+                  onClick={() => setCompressPreset('telegram')}
+                  className={`p-4 rounded-xl border text-left transition-all ${
+                    compressPreset === 'telegram'
+                      ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                  } ${isBatchRunning ? 'opacity-60 cursor-not-allowed' : ''}`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-xs">Telegram (Maks 2 GB)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Bitrate dihitung dari durasi supaya hasil di bawah 2 GB. Maks 1080p, turun ke 720p kalau video sangat panjang.
                   </p>
                 </button>
 

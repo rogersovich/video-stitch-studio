@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from engine.detector import detect_hardware
 from engine.probe import probe_file, validate_merge_compatibility
 from engine.naming import suggest_single_name, suggest_merge_name
-from engine.compressor import CompressionJob
+from engine import compressor
+from engine.compressor import CompressionJob, plan_telegram_encode
 from engine.merger import MergeJob
 
 
@@ -107,6 +108,44 @@ async def run_tests():
     assert b_names[0] == "CapCut_Ch01-06_Export(compressed).mp4"
     assert b_names[1] == "Ch07-12(compressed).mp4"
     assert b_names[2] == "random_video(compressed).mp4"
+
+    print("\n=== TEST 7: Telegram Preset ===")
+    long_plan = plan_telegram_encode(12147, 1920, 1080, 25, 2_616_902)
+    print(f"3h22m plan: {long_plan}")
+    assert (long_plan["video_bps"] + compressor.TELEGRAM_AUDIO_BPS) * 12147 / 8 <= compressor.TELEGRAM_TARGET_BYTES
+    assert long_plan["resolution"] == "1920x1080" and long_plan["fps"] == 0
+    assert plan_telegram_encode(5 * 3600, 1920, 1080, 60)["resolution"] == "1280x720"
+    assert plan_telegram_encode(60, 1080, 1920, 30, 5_000_000) == {
+        "video_bps": 5_000_000, "resolution": "1080x1920", "fps": 0
+    }
+    try:
+        plan_telegram_encode(24 * 3600, 1920, 1080, 30)
+        assert False, "24h video should be rejected"
+    except ValueError:
+        pass
+
+    # Shrink the limits, then inflate the first attempt's bitrate to force the re-encode path
+    limits = (compressor.TELEGRAM_MAX_BYTES, compressor.TELEGRAM_TARGET_BYTES)
+    noisy = os.path.join(test_dir, "noisy.mp4")
+    subprocess.run([
+        "ffmpeg", "-y",
+        "-f", "lavfi", "-i", "testsrc2=duration=20:size=1280x720:rate=30,noise=alls=40:allf=t",
+        "-f", "lavfi", "-i", "sine=frequency=1000:duration=20",
+        "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+        noisy
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    out_tg = os.path.join(test_dir, "telegram.mp4")
+    try:
+        compressor.TELEGRAM_MAX_BYTES, compressor.TELEGRAM_TARGET_BYTES = 5_000_000, 4_750_000
+        tg_job = CompressionJob("test_tg", noisy, out_tg, preset="telegram")
+        tg_job.bitrate_scale = 1.5
+        tg_res = await tg_job.run()
+        print(f"Telegram result: success={tg_res['success']}, attempts={tg_job.attempt}, size={os.path.getsize(out_tg)}")
+        assert tg_job.attempt > 1
+        assert tg_res["success"] is True
+        assert os.path.getsize(out_tg) <= compressor.TELEGRAM_MAX_BYTES
+    finally:
+        compressor.TELEGRAM_MAX_BYTES, compressor.TELEGRAM_TARGET_BYTES = limits
 
     # Clean up test videos
     shutil.rmtree(test_dir, ignore_errors=True)
