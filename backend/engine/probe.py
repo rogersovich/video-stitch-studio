@@ -76,7 +76,7 @@ def probe_file(file_path: str) -> Dict[str, Any]:
     ]
 
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=15)
         if proc.returncode != 0:
             return {
                 "file_path": file_path,
@@ -206,6 +206,16 @@ def probe_file(file_path: str) -> Dict[str, Any]:
         "encoder": encoder_name,
         "extradata_size": extradata_size,
         "codec_tag_string": codec_tag_string,
+        "streams": [
+            {
+                "index": s.get("index"),
+                "type": s.get("codec_type"),
+                "codec": s.get("codec_name", "unknown"),
+                "channels": int(s.get("channels") or 0),
+                "is_cover": bool(s.get("disposition", {}).get("attached_pic")),
+            }
+            for s in streams
+        ],
         "error": None
     }
 

@@ -147,6 +147,44 @@ async def run_tests():
     finally:
         compressor.TELEGRAM_MAX_BYTES, compressor.TELEGRAM_TARGET_BYTES = limits
 
+    print("\n=== TEST 8: Remux Preset (MKV -> MP4) ===")
+    srt = os.path.join(test_dir, "sub.srt")
+    with open(srt, "w", encoding="utf-8") as f:
+        f.write("1\n00:00:00,000 --> 00:00:01,000\nHalo\n")
+    # Opus needs converting, AAC does not
+    mkv = os.path.join(test_dir, "film.mkv")
+    subprocess.run([
+        "ffmpeg", "-y", "-i", v1, "-i", srt,
+        "-map", "0:v", "-map", "0:a", "-map", "0:a", "-map", "1:s",
+        "-c:v", "copy", "-c:a:0", "copy", "-c:a:1", "libopus", "-c:s", "srt",
+        "-metadata", "title=映画 “Badut”",
+        mkv
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+    def video_hash(path):
+        return subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", path, "-map", "0:v", "-f", "streamhash", "-"],
+            stdout=subprocess.PIPE, check=True
+        ).stdout
+
+    out_remux = os.path.join(test_dir, "film(converted).mp4")
+    remux_res = await CompressionJob("test_remux", mkv, out_remux, preset="remux").run()
+    assert remux_res["success"] is True, remux_res
+    codecs = [s["codec"] for s in remux_res["probe"]["streams"]]
+    print(f"Remux streams: {codecs}")
+    assert codecs == ["h264", "aac", "aac", "mov_text"]
+    assert video_hash(mkv) == video_hash(out_remux)
+
+    bad_ext = await CompressionJob("test_remux_ext", mkv, os.path.join(test_dir, "out.mkv"), preset="remux").run()
+    assert bad_ext["success"] is False and ".mp4" in bad_ext["error"]
+    try:
+        compressor.build_ffmpeg_remux_cmd("in.mkv", "out.mp4", [
+            {"index": 0, "type": "video", "codec": "vp8", "channels": 0, "is_cover": False}
+        ])
+        assert False, "vp8 should be rejected"
+    except ValueError:
+        pass
+
     # Clean up test videos
     shutil.rmtree(test_dir, ignore_errors=True)
     print("\n[SUCCESS] ALL PIPELINE TESTS PASSED SUCCESSFULLY!")

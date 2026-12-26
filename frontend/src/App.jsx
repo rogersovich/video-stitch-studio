@@ -26,6 +26,13 @@ import PreCheckAlert from './components/PreCheckAlert';
 import ProgressBar from './components/ProgressBar';
 import BulkCompressList from './components/BulkCompressList';
 
+// The remux preset always writes .mp4; the other presets use the name suggested by the backend
+function autoOutputName(item, preset) {
+  return preset === 'remux'
+    ? `${item.filename.replace(/\.[^/.]+$/, '')}(converted).mp4`
+    : item.suggested_name;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('compress'); // 'compress' | 'merge'
   const [hardware, setHardware] = useState(null);
@@ -35,7 +42,7 @@ export default function App() {
   const [activeItemIndex, setActiveItemIndex] = useState(-1);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
   const [batchOutputDir, setBatchOutputDir] = useState('');
-  const [compressPreset, setCompressPreset] = useState('best_2k'); // 'best_2k' | 'best_1080p' | 'max_compression' | 'telegram' | 'custom'
+  const [compressPreset, setCompressPreset] = useState('best_2k'); // 'best_2k' | 'best_1080p' | 'max_compression' | 'telegram' | 'remux' | 'custom'
   const [customFps, setCustomFps] = useState(30);
   const [customRes, setCustomRes] = useState('2560x1440');
   const [customQuality, setCustomQuality] = useState(65);
@@ -175,7 +182,11 @@ export default function App() {
           size_bytes: vf.size_bytes,
           size_formatted: vf.size_formatted,
           video_codec: vf.video_codec,
-          output_name: suggestedName,
+          suggested_name: suggestedName,
+          output_name: autoOutputName(
+            { filename: vf.filename, suggested_name: suggestedName },
+            compressPreset
+          ),
           status: 'pending',
           output_path: null,
           compressed_size_formatted: null,
@@ -193,6 +204,18 @@ export default function App() {
     setCompressItems((prev) =>
       prev.map((it, idx) => (idx === index ? { ...it, output_name: newName } : it))
     );
+  };
+
+  // Swaps auto-generated names to match the preset; names the user typed are kept
+  const handleSelectPreset = (preset) => {
+    setCompressItems((prev) =>
+      prev.map((it) =>
+        it.status !== 'completed' && it.output_name === autoOutputName(it, compressPreset)
+          ? { ...it, output_name: autoOutputName(it, preset) }
+          : it
+      )
+    );
+    setCompressPreset(preset);
   };
 
   const handleRemoveCompressItem = (index) => {
@@ -617,11 +640,11 @@ export default function App() {
               </h3>
 
               {/* Preset Selector */}
-              <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
                 <button
                   type="button"
                   disabled={isBatchRunning}
-                  onClick={() => setCompressPreset('best_2k')}
+                  onClick={() => handleSelectPreset('best_2k')}
                   className={`p-4 rounded-xl border text-left transition-all ${
                     compressPreset === 'best_2k'
                       ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
@@ -642,7 +665,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={isBatchRunning}
-                  onClick={() => setCompressPreset('best_1080p')}
+                  onClick={() => handleSelectPreset('best_1080p')}
                   className={`p-4 rounded-xl border text-left transition-all ${
                     compressPreset === 'best_1080p'
                       ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
@@ -660,7 +683,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={isBatchRunning}
-                  onClick={() => setCompressPreset('max_compression')}
+                  onClick={() => handleSelectPreset('max_compression')}
                   className={`p-4 rounded-xl border text-left transition-all ${
                     compressPreset === 'max_compression'
                       ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
@@ -678,7 +701,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={isBatchRunning}
-                  onClick={() => setCompressPreset('telegram')}
+                  onClick={() => handleSelectPreset('telegram')}
                   className={`p-4 rounded-xl border text-left transition-all ${
                     compressPreset === 'telegram'
                       ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
@@ -696,7 +719,25 @@ export default function App() {
                 <button
                   type="button"
                   disabled={isBatchRunning}
-                  onClick={() => setCompressPreset('custom')}
+                  onClick={() => handleSelectPreset('remux')}
+                  className={`p-4 rounded-xl border text-left transition-all ${
+                    compressPreset === 'remux'
+                      ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                  } ${isBatchRunning ? 'opacity-60 cursor-not-allowed' : ''}`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-xs">Ubah ke MP4 (Tanpa Re-encode)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Ganti format MKV/MOV ke MP4 dengan cepat. Kualitas video tetap sama, ukuran file tidak mengecil. Subtitle gambar (PGS) tidak ikut.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBatchRunning}
+                  onClick={() => handleSelectPreset('custom')}
                   className={`p-4 rounded-xl border text-left transition-all ${
                     compressPreset === 'custom'
                       ? 'bg-indigo-950/40 border-indigo-500/50 text-indigo-100 shadow-md shadow-indigo-500/10'
@@ -807,7 +848,9 @@ export default function App() {
                   >
                     <Play className="w-4 h-4 fill-current group-hover:scale-110 transition-transform" />
                     <span>
-                      {compressItems.length > 1
+                      {compressPreset === 'remux'
+                        ? `UBAH KE MP4 (${compressItems.length} VIDEO)`
+                        : compressItems.length > 1
                         ? `MULAI KOMPRESI BATCH (${compressItems.length} VIDEO BERURUTAN)`
                         : 'START COMPRESS 2K (VISUALLY LOSSLESS)'}
                     </span>

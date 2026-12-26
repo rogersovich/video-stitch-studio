@@ -8,7 +8,7 @@ import shutil
 import asyncio
 import subprocess
 import time
-from typing import Dict, Any, Callable, Optional, Awaitable
+from typing import Dict, List, Any, Callable, Optional, Awaitable
 from .detector import detect_hardware
 from .probe import probe_file, format_duration
 
@@ -27,6 +27,11 @@ TELEGRAM_AUDIO_BPS = 128_000
 TELEGRAM_MIN_VIDEO_BPS = 200_000
 TELEGRAM_720P_BELOW_BPS = 900_000
 TELEGRAM_MAX_ATTEMPTS = 3
+
+# Codecs the "remux" preset can move into MP4 as-is
+REMUX_VIDEO_CODECS = {"h264", "hevc", "av1", "vp9", "mpeg4"}
+REMUX_AUDIO_CODECS = {"aac", "mp3", "ac3", "eac3", "alac"}
+REMUX_TEXT_SUBTITLES = {"subrip", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 
 def plan_telegram_encode(
@@ -220,6 +225,54 @@ def build_ffmpeg_compression_cmd(
     return cmd
 
 
+def build_ffmpeg_remux_cmd(
+    input_path: str,
+    output_path: str,
+    streams: List[Dict[str, Any]]
+) -> list[str]:
+    """
+    Constructs the ffmpeg command that moves a video into an MP4 container without re-encoding it.
+    Audio is copied when MP4 players commonly support it, otherwise converted to AAC.
+    Text subtitles become mov_text; image subtitles (PGS, VobSub) are dropped because MP4 cannot hold them.
+    Raises ValueError when the output is not .mp4 or the video codec does not fit in MP4.
+    """
+    if not output_path.lower().endswith(".mp4"):
+        raise ValueError("Nama file output harus berakhiran .mp4.")
+
+    video = next((s for s in streams if s["type"] == "video" and not s["is_cover"]), None)
+    if video is None:
+        raise ValueError("Tidak ada stream video di file ini.")
+    if video["codec"] not in REMUX_VIDEO_CODECS:
+        raise ValueError(
+            f"Codec video {video['codec']} tidak bisa dipindah langsung ke MP4. Pakai preset kompresi lain."
+        )
+
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    # Only errors go to stderr: the job reads it after the process ends, so a flood of warnings would block ffmpeg
+    cmd = [ffmpeg_bin, "-y", "-v", "error", "-i", input_path]
+
+    cmd.extend(["-map", f"0:{video['index']}", "-c:v", "copy"])
+    if video["codec"] == "hevc":
+        cmd.extend(["-tag:v", "hvc1"])
+
+    audio_streams = [s for s in streams if s["type"] == "audio"]
+    for i, s in enumerate(audio_streams):
+        cmd.extend(["-map", f"0:{s['index']}"])
+        if s["codec"] in REMUX_AUDIO_CODECS:
+            cmd.extend([f"-c:a:{i}", "copy"])
+        else:
+            cmd.extend([f"-c:a:{i}", "aac", f"-b:a:{i}", "384k" if s["channels"] > 2 else "192k"])
+
+    text_subs = [s for s in streams if s["type"] == "subtitle" and s["codec"] in REMUX_TEXT_SUBTITLES]
+    for s in text_subs:
+        cmd.extend(["-map", f"0:{s['index']}"])
+    if text_subs:
+        cmd.extend(["-c:s", "mov_text"])
+
+    cmd.extend(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", output_path])
+    return cmd
+
+
 class CompressionJob:
     def __init__(
         self,
@@ -286,15 +339,28 @@ class CompressionJob:
             target_video_bps = plan["video_bps"]
             encode_opts = {"resolution": plan["resolution"], "fps": plan["fps"]}
 
-        cmd = build_ffmpeg_compression_cmd(
-            self.input_path,
-            self.output_path,
-            self.preset,
-            encode_opts,
-            source_width=probe_res.get("width", 0),
-            source_height=probe_res.get("height", 0),
-            target_video_bps=target_video_bps
-        )
+        if self.preset == "remux":
+            try:
+                cmd = build_ffmpeg_remux_cmd(self.input_path, self.output_path, probe_res.get("streams", []))
+            except ValueError as e:
+                self.status = "failed"
+                if self.progress_callback:
+                    await self.progress_callback({
+                        "job_id": self.job_id,
+                        "status": "failed",
+                        "error": str(e)
+                    })
+                return {"success": False, "error": str(e)}
+        else:
+            cmd = build_ffmpeg_compression_cmd(
+                self.input_path,
+                self.output_path,
+                self.preset,
+                encode_opts,
+                source_width=probe_res.get("width", 0),
+                source_height=probe_res.get("height", 0),
+                target_video_bps=target_video_bps
+            )
 
         os.makedirs(os.path.dirname(os.path.abspath(self.output_path)), exist_ok=True)
 
